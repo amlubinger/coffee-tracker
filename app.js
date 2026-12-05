@@ -43,6 +43,11 @@ const EXTRACTION = [{ id: 'under', label: 'Under · sour' }, { id: 'right', labe
 const UNITS = ['pump', 'tsp', 'tbsp', 'g', 'ml', 'oz'];
 const DEFAULT_ADDINS = ['Vanilla', 'Caramel', 'Hazelnut', 'Chocolate', 'Mocha sauce', 'Honey', 'Maple', 'Sugar', 'Cinnamon'];
 const drinkLabel = (id, custom) => (id === 'other' && custom ? custom : DRINKS.find((d) => d.id === id)?.label || id);
+/* Bag weights are always stored in grams; `unit` only controls how they're entered/shown. */
+const OZ = 28.3495;
+const toG = (v, u) => (v == null ? null : u === 'oz' ? +(v * OZ).toFixed(1) : v);
+const fromG = (g, u) => (g == null || g === '' ? '' : u === 'oz' ? +(g / OZ).toFixed(2) : Math.round(g));
+const fmtBagW = (g, u) => (u === 'oz' ? `${+(g / OZ).toFixed(1)} oz (${Math.round(g)} g)` : `${Math.round(g)} g`);
 const styleFromRatio = (r) => (r == null ? 'espresso' : r < 1.6 ? 'ristretto' : r > 2.6 ? 'lungo' : 'espresso');
 
 /* ---------- storage ---------- */
@@ -53,7 +58,7 @@ const defaults = () => ({
   bags: [],    // a specific purchase of a bean
   shots: [],   // each drink you make
   queue: [],   // bean ids you want next, in order
-  settings: { bufferDays: 2, defaultLeadDays: 4, fallbackGramsPerDay: 37, notify: false, lastNotified: null },
+  settings: { bagUnit: 'oz', bufferDays: 2, defaultLeadDays: 4, fallbackGramsPerDay: 37, notify: false, lastNotified: null },
   prefs: { addins: DEFAULT_ADDINS.slice(), lastByDrink: {}, last: null },
 });
 function load() {
@@ -595,8 +600,8 @@ function bagItem(b) {
   const pct = b.weight ? Math.min(100, (rem / b.weight) * 100) : 0;
   let sub;
   if (b.status === 'ordered') sub = `Ordered ${fmtDate(b.orderedAt)} · expected ${b.expectedAt ? relDay(b.expectedAt) : '?'}`;
-  else if (b.status === 'sealed') sub = `Sealed · ${b.weight} g${b.roastedAt ? ` · roasted ${fmtDate(b.roastedAt)}` : ''}`;
-  else sub = `${Math.round(rem)} of ${b.weight} g left · opened ${fmtDate(b.openedAt)}${b.roastedAt ? ` · roasted ${fmtDate(b.roastedAt)}` : ''}`;
+  else if (b.status === 'sealed') sub = `Sealed · ${fmtBagW(b.weight, b.unit)}${b.roastedAt ? ` · roasted ${fmtDate(b.roastedAt)}` : ''}`;
+  else sub = `${Math.round(rem)} of ${Math.round(b.weight)} g left · opened ${fmtDate(b.openedAt)}${b.roastedAt ? ` · roasted ${fmtDate(b.roastedAt)}` : ''}`;
   return `<button class="item" data-bag="${b.id}"><div class="grow">
     <div class="row spread"><span class="t">${esc(beanName(bn))}</span><span class="badge ${b.status === 'open' ? 'open' : ''}">${b.status}</span></div>
     <div class="s">${sub}</div>
@@ -608,7 +613,7 @@ function bagActions(id) {
   const b = bag(id);
   const bn = bean(b.beanId);
   openSheet(`<h3>${esc(beanName(bn))}</h3>
-    <p class="muted small" style="margin-top:-6px">${b.weight} g bag · ${b.status}</p>
+    <p class="muted small" style="margin-top:-6px">${fmtBagW(b.weight, b.unit)} bag · ${b.status}</p>
     <div class="stack">
       ${b.status === 'ordered' ? `<button class="btn block" data-a="arrived">It arrived</button>` : ''}
       ${b.status === 'sealed' ? `<button class="btn block" data-a="open">Open this bag</button>` : ''}
@@ -710,7 +715,7 @@ function renderBean(v, id) {
       <div class="muted">${esc(bn.roaster || '')}${bn.origin ? ' · ' + esc(bn.origin) : ''}${bn.process ? ' · ' + esc(bn.process) : ''}${bn.roast ? ' · ' + esc(bn.roast) + ' roast' : ''}</div>
       ${bn.rating ? `<div style="color:var(--accent);margin-top:4px">${'★'.repeat(bn.rating)}</div>` : ''}
       ${bn.notes ? `<p class="small">${esc(bn.notes)}</p>` : ''}
-      <div class="small muted" style="margin-top:6px">Bag: ${bn.bagSize || 250} g${bn.price ? ` · $${esc(bn.price)}` : ''} · ${bn.leadDays ?? db.settings.defaultLeadDays}-day delivery</div>
+      <div class="small muted" style="margin-top:6px">Bag: ${fmtBagW(bn.bagSize || 250, bn.bagUnit)}${bn.price ? ` · $${esc(bn.price)}` : ''} · ${bn.leadDays ?? db.settings.defaultLeadDays}-day delivery</div>
       <div class="row wrap" style="margin-top:12px">
         ${bn.orderUrl ? `<a class="btn primary sm" href="${esc(bn.orderUrl)}" target="_blank" rel="noopener">Order ↗</a>` : ''}
         <button class="btn sm" data-b="bought">Bought a bag</button>
@@ -724,13 +729,13 @@ function renderBean(v, id) {
         : `<div class="muted small">Log a shot marked “Just right” with these beans and it’ll be saved here. <a href="#" data-b="edit-recipe">Enter manually</a></div>`}
     </div>
     ${end ? `<div class="card"><h2>End of last bag · ${fmtDate(end.finishedAt)}</h2>${recipeBlock(end)}</div>` : ''}
-    ${life ? `<div class="card"><h2>How long it lasts</h2><div>A ${Math.round(life.avgGrams)} g bag lasted you <b>${round(life.avgDays, 1)} days</b> on average (${life.count} bag${life.count > 1 ? 's' : ''}).</div></div>` : ''}
+    ${life ? `<div class="card"><h2>How long it lasts</h2><div>A ${fmtBagW(life.avgGrams, bn.bagUnit)} bag lasted you <b>${round(life.avgDays, 1)} days</b> on average (${life.count} bag${life.count > 1 ? 's' : ''}).</div></div>` : ''}
     <div class="section-title"><span>Bags (${bags.length})</span></div>
     ${bags.length ? `<div class="list">${bags.map((b) => {
       const n = shotsForBag(b.id).length;
       const lasted = b.finishedAt && b.openedAt ? Math.max(1, daysBetween(b.openedAt, b.finishedAt)) : null;
       return `<button class="item" data-bag="${b.id}"><div class="grow">
-        <div class="row spread"><span class="t">${b.weight} g · ${b.purchasedAt ? fmtDate(b.purchasedAt, { month: 'short', day: 'numeric', year: 'numeric' }) : b.orderedAt ? 'ordered ' + fmtDate(b.orderedAt) : ''}</span><span class="badge ${b.status === 'open' ? 'open' : ''}">${b.status}</span></div>
+        <div class="row spread"><span class="t">${fmtBagW(b.weight, b.unit)} · ${b.purchasedAt ? fmtDate(b.purchasedAt, { month: 'short', day: 'numeric', year: 'numeric' }) : b.orderedAt ? 'ordered ' + fmtDate(b.orderedAt) : ''}</span><span class="badge ${b.status === 'open' ? 'open' : ''}">${b.status}</span></div>
         <div class="s">${n} drink${n === 1 ? '' : 's'}${lasted ? ` · lasted ${lasted} days` : ''}${b.status === 'open' ? ` · ${Math.round(bagRemaining(b))} g left` : ''}</div>
         ${b.endRecipe ? `<div class="s">Ended on: ${esc(recipeLine(b.endRecipe))}</div>` : ''}
         ${b.endNotes ? `<div class="s"><i>${esc(b.endNotes)}</i></div>` : ''}
@@ -765,8 +770,40 @@ function renderBean(v, id) {
 }
 
 /* ---------- forms (sheets) ---------- */
+function weightInput(name, label, grams, unit) {
+  unit = unit || db.settings.bagUnit;
+  return `<div class="field"><span class="label">${esc(label)}</span><div class="wt">
+    <input type="number" inputmode="decimal" step="any" name="${name}" value="${fromG(grams, unit)}">
+    <div class="seg unit" data-unit-for="${name}">${['g', 'oz'].map((u) => `<button type="button" data-u="${u}" class="${u === unit ? 'on' : ''}">${u}</button>`).join('')}</div>
+    <input type="hidden" name="${name}Unit" value="${unit}"></div></div>`;
+}
+function setWeight(fm, name, grams, unit) {
+  fm.elements[name].value = fromG(grams, unit);
+  fm.elements[name].dataset.g = grams ?? ''; // exact grams, so toggling units doesn't drift
+  fm.elements[name + 'Unit'].value = unit;
+  $$(`[data-unit-for="${name}"] button`, fm).forEach((b) => b.classList.toggle('on', b.dataset.u === unit));
+}
+function wireWeights(fm) {
+  $$('[data-unit-for]', fm).forEach((seg) => {
+    const inp = fm.elements[seg.dataset.unitFor];
+    inp.dataset.g = toG(num(inp.value), fm.elements[seg.dataset.unitFor + 'Unit'].value) ?? '';
+    inp.addEventListener('input', () => (inp.dataset.g = toG(num(inp.value), fm.elements[seg.dataset.unitFor + 'Unit'].value) ?? ''));
+  });
+  $$('[data-unit-for]', fm).forEach((seg) => (seg.onclick = (e) => {
+    const b = e.target.closest('[data-u]');
+    if (!b) return;
+    const name = seg.dataset.unitFor;
+    const old = fm.elements[name + 'Unit'].value;
+    if (old === b.dataset.u) return;
+    setWeight(fm, name, num(fm.elements[name].dataset.g), b.dataset.u);
+    db.settings.bagUnit = b.dataset.u; // remember preferred unit
+    save();
+  }));
+}
+const readWeight = (fm, name) => ({ grams: num(fm.elements[name].dataset.g) ?? toG(num(fm.elements[name].value), fm.elements[name + 'Unit'].value), unit: fm.elements[name + 'Unit'].value });
+
 function beanForm(id) {
-  const bn = id ? bean(id) : { bagSize: 250, leadDays: db.settings.defaultLeadDays };
+  const bn = id ? bean(id) : { bagSize: db.settings.bagUnit === 'oz' ? toG(12, 'oz') : 250, bagUnit: db.settings.bagUnit, leadDays: db.settings.defaultLeadDays };
   openSheet(`<h3>${id ? 'Edit beans' : 'Add beans'}</h3>
     <form id="bf" class="stack">
       <div class="grid2">
@@ -779,8 +816,8 @@ function beanForm(id) {
         <label class="field"><span>Process</span><input type="text" name="process" value="${esc(bn.process)}" placeholder="Washed, natural…"></label>
       </div>
       <label class="field"><span>Roast</span><select name="roast">${['', 'Light', 'Medium-light', 'Medium', 'Medium-dark', 'Dark'].map((r) => `<option ${bn.roast === r ? 'selected' : ''} value="${r}">${r || '—'}</option>`).join('')}</select></label>
-      <div class="grid3">
-        <label class="field"><span>Bag size (g)</span><input type="number" inputmode="decimal" name="bagSize" value="${esc(bn.bagSize)}"></label>
+      ${weightInput('bagSize', 'Bag size', bn.bagSize, bn.bagUnit || 'g')}
+      <div class="grid2">
         <label class="field"><span>Price</span><input type="number" inputmode="decimal" step="any" name="price" value="${esc(bn.price)}"></label>
         <label class="field"><span>Delivery days</span><input type="number" inputmode="numeric" name="leadDays" value="${esc(bn.leadDays)}"></label>
       </div>
@@ -803,6 +840,7 @@ function beanForm(id) {
     </form>`, (s) => {
     const fm = $('#bf', s);
     wireSteppers(fm);
+    wireWeights(fm);
     let have = 'open';
     const seg = $('#bf-have', s);
     if (seg) seg.onclick = (e) => {
@@ -816,7 +854,7 @@ function beanForm(id) {
       const el = fm.elements;
       const data = {
         roaster: el.roaster.value.trim(), name: el.name.value.trim(), origin: el.origin.value.trim(), process: el.process.value.trim(),
-        roast: el.roast.value, bagSize: num(el.bagSize.value) || 250, price: num(el.price.value), leadDays: num(el.leadDays.value) ?? db.settings.defaultLeadDays,
+        roast: el.roast.value, bagSize: readWeight(fm, 'bagSize').grams || 250, bagUnit: readWeight(fm, 'bagSize').unit, price: num(el.price.value), leadDays: num(el.leadDays.value) ?? db.settings.defaultLeadDays,
         orderUrl: el.orderUrl.value.trim(), notes: el.notes.value.trim(),
       };
       if (id) { Object.assign(bn, data); save(); closeSheet(); render(); return; }
@@ -824,8 +862,8 @@ function beanForm(id) {
       if (el.dose?.value) nb.recipe = { dose: num(el.dose.value), yield: num(el.yield.value), grind: el.grind.value.trim(), time: num(el.time.value), updatedAt: Date.now() };
       db.beans.push(nb);
       const now = Date.now();
-      if (have === 'open' || have === 'sealed') db.bags.push({ id: uid(), beanId: nb.id, weight: nb.bagSize, status: have, purchasedAt: now, openedAt: have === 'open' ? now : null });
-      if (have === 'ordered') db.bags.push({ id: uid(), beanId: nb.id, weight: nb.bagSize, status: 'ordered', orderedAt: now, expectedAt: now + nb.leadDays * DAY });
+      if (have === 'open' || have === 'sealed') db.bags.push({ id: uid(), beanId: nb.id, weight: nb.bagSize, unit: nb.bagUnit, status: have, purchasedAt: now, openedAt: have === 'open' ? now : null });
+      if (have === 'ordered') db.bags.push({ id: uid(), beanId: nb.id, weight: nb.bagSize, unit: nb.bagUnit, status: 'ordered', orderedAt: now, expectedAt: now + nb.leadDays * DAY });
       if (have === 'want') db.queue.push(nb.id);
       save();
       closeSheet();
@@ -838,14 +876,14 @@ function beanForm(id) {
 
 function bagForm(beanId, bagId) {
   const bn = bean(beanId);
-  const b = bagId ? bag(bagId) : { weight: bn.bagSize || 250, status: 'sealed', purchasedAt: Date.now() };
+  const b = bagId ? bag(bagId) : { weight: bn.bagSize || 250, unit: bn.bagUnit || 'g', status: 'sealed', purchasedAt: Date.now() };
   const end = lastBagEnd(beanId, bagId);
   openSheet(`<h3>${bagId ? 'Edit bag' : 'Bought a bag'}</h3>
     <p class="small muted" style="margin-top:-6px">${esc(beanName(bn))}</p>
     ${!bagId && (bn.recipe || end) ? `<div class="hint" style="margin-bottom:12px">Welcome back! ${bn.recipe ? `Your dialed-in recipe: <b>${esc(recipeLine(bn.recipe))}</b>` : ''}${end ? `<br>End of last bag: <b>${esc(recipeLine(end))}</b>` : ''}</div>` : ''}
     <form id="bagf" class="stack">
       <div class="grid2">
-        <label class="field"><span>Weight (g)</span><input type="number" inputmode="decimal" name="weight" value="${esc(b.weight)}" required></label>
+        ${weightInput('weight', 'Bag size', b.weight, b.unit || 'g')}
         <label class="field"><span>Status</span><select name="status">${['sealed', 'open', 'ordered', 'finished'].map((s) => `<option ${b.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
       </div>
       <div class="grid2">
@@ -859,11 +897,12 @@ function bagForm(beanId, bagId) {
       <button class="btn primary block" type="submit">Save</button>
     </form>`, (s) => {
     const fm = $('#bagf', s);
+    wireWeights(fm);
     fm.onsubmit = (e) => {
       e.preventDefault();
       const el = fm.elements;
       const data = {
-        weight: num(el.weight.value) || 250, status: el.status.value,
+        weight: readWeight(fm, 'weight').grams || 250, unit: readWeight(fm, 'weight').unit, status: el.status.value,
         purchasedAt: parseDate(el.purchasedAt.value), roastedAt: parseDate(el.roastedAt.value),
         openedAt: parseDate(el.openedAt.value), finishedAt: parseDate(el.finishedAt.value),
       };
@@ -889,23 +928,24 @@ function orderedForm(beanId) {
     <form id="of" class="stack">
       <label class="field"><span>Which beans?</span><select name="beanId">${options.map((b) => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(beanName(b))}</option>`).join('')}</select></label>
       <div class="grid2">
-        <label class="field"><span>Weight (g)</span><input type="number" inputmode="decimal" name="weight" value="${bean(sel).bagSize || 250}"></label>
+        ${weightInput('weight', 'Bag size', bean(sel).bagSize || 250, bean(sel).bagUnit || 'g')}
         <label class="field"><span>Expected</span><input type="date" name="expectedAt" value="${isoDate(Date.now() + lead(sel) * DAY)}"></label>
       </div>
       <button class="btn primary block" type="submit">Save order</button>
       <button class="btn ghost block" type="button" data-a="new">+ It's a new bean</button>
     </form>`, (s) => {
     const fm = $('#of', s);
+    wireWeights(fm);
     fm.elements.beanId.onchange = () => {
       const id = fm.elements.beanId.value;
-      fm.elements.weight.value = bean(id).bagSize || 250;
+      setWeight(fm, 'weight', bean(id).bagSize || 250, bean(id).bagUnit || 'g');
       fm.elements.expectedAt.value = isoDate(Date.now() + lead(id) * DAY);
     };
     $('[data-a=new]', s).onclick = () => { closeSheet(); beanForm(); };
     fm.onsubmit = (e) => {
       e.preventDefault();
       const id = fm.elements.beanId.value;
-      db.bags.push({ id: uid(), beanId: id, weight: num(fm.elements.weight.value) || 250, status: 'ordered', orderedAt: Date.now(), expectedAt: parseDate(fm.elements.expectedAt.value) });
+      db.bags.push({ id: uid(), beanId: id, weight: readWeight(fm, 'weight').grams || 250, unit: readWeight(fm, 'weight').unit, status: 'ordered', orderedAt: Date.now(), expectedAt: parseDate(fm.elements.expectedAt.value) });
       if (db.queue[0] === id) db.queue.shift();
       save(); closeSheet(); toast('Order saved'); render(); checkReorder();
     };

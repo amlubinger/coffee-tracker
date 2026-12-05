@@ -210,3 +210,8 @@ details.more > summary::-webkit-details-marker { display: none; }
 .toast button { background: none; border: 0; color: var(--accent); font-weight: 700; }
 
 .edit-banner { background: var(--surface-2); border: 1px dashed var(--accent); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+
+.wt { display: flex; gap: 8px; align-items: stretch; }
+.wt input[type=number] { flex: 1; min-width: 0; }
+.seg.unit { grid-auto-columns: 46px; }
+.seg.unit button { padding: 6px 0; }
