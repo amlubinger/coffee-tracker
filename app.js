@@ -175,12 +175,41 @@ function toast(msg, action) {
 
 function openSheet(html, onMount) {
   const s = $('#sheet');
-  s.innerHTML = `<div class="grab"></div>${html}`;
+  s.innerHTML = `<div class="sheet-head"><div class="grab"></div><button type="button" class="sheet-close" aria-label="Close">✕</button></div>${html}`;
   s.hidden = false;
+  s.scrollTop = 0;
+  s.style.transform = '';
   $('#sheet-backdrop').hidden = false;
+  $('.sheet-close', s).onclick = closeSheet;
   onMount?.(s);
 }
-function closeSheet() { $('#sheet').hidden = true; $('#sheet-backdrop').hidden = true; $('#sheet').innerHTML = ''; }
+// Swipe down to dismiss: from the handle anywhere, or from the content when it's scrolled to the top.
+(() => {
+  const s = $('#sheet');
+  let y0 = null, dy = 0, fromHead = false;
+  s.addEventListener('touchstart', (e) => {
+    fromHead = !!e.target.closest('.sheet-head');
+    if (!fromHead && s.scrollTop > 0) { y0 = null; return; }
+    if (e.target.closest('input, textarea, select')) { y0 = null; return; }
+    y0 = e.touches[0].clientY; dy = 0;
+  }, { passive: true });
+  s.addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy <= 0 || (!fromHead && s.scrollTop > 0)) { s.style.transform = ''; return; }
+    s.style.transition = 'none';
+    s.style.transform = `translateY(${dy}px)`;
+    if (e.cancelable) e.preventDefault();
+  }, { passive: false });
+  s.addEventListener('touchend', () => {
+    if (y0 == null) return;
+    s.style.transition = 'transform .2s ease-out';
+    if (dy > 110) { s.style.transform = 'translateY(100%)'; setTimeout(closeSheet, 180); }
+    else s.style.transform = '';
+    y0 = null;
+  });
+})();
+function closeSheet() { $('#sheet').style.transform = ''; $('#sheet').style.transition = ''; $('#sheet').hidden = true; $('#sheet-backdrop').hidden = true; $('#sheet').innerHTML = ''; }
 $('#sheet-backdrop').onclick = closeSheet;
 
 function setTab(t, keepSub) {
@@ -1029,6 +1058,9 @@ function renderSettings(v) {
       <input type="file" id="import-file" accept="application/json,.json" hidden>
       <button class="btn sm danger" style="margin-top:14px" data-s="reset">Erase all data</button>
     </div>
+    <div class="card"><h2>App</h2>
+      <div class="row spread"><div class="small muted">Version ${APP_VERSION}. Updates install automatically when you open the app.</div>
+      <button class="btn sm" data-s="update">Check for update</button></div></div>
     <p class="small muted" style="text-align:center">Crema · data stays on your phone</p>`;
 
   $$('input[name]', v).forEach((inp) => (inp.onchange = () => { const n = num(inp.value); if (n != null) { s[inp.name] = n; save(); checkReorder(); } }));
@@ -1039,6 +1071,7 @@ function renderSettings(v) {
     if (a === 'notify') await enableNotifications();
     if (a === 'test') notify('Crema test', 'Notifications are working ☕');
     if (a === 'ics') calendarReminder();
+    if (a === 'update') forceUpdate();
     if (a === 'add-addin') { const n = prompt('Name (e.g. White chocolate)'); if (n?.trim()) { db.prefs.addins.push(n.trim()); save(); render(); } }
     if (a === 'export') exportBackup();
     if (a === 'import') $('#import-file').click();
@@ -1174,7 +1207,33 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------- boot ---------- */
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.warn);
+/* Updates: check for a new version on every launch / return to the app, and reload into it. */
+const APP_VERSION = '3';
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && reg.update().catch(() => {}));
+  }).catch(console.warn);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    const busy = !$('#sheet').hidden || editingShotId;
+    if (busy) { toast('Update ready', { label: 'Reload', run: () => location.reload() }); return; }
+    reloading = true;
+    location.reload();
+  });
+}
+async function forceUpdate() {
+  toast('Updating…');
+  try {
+    const regs = (await navigator.serviceWorker?.getRegistrations()) || [];
+    await Promise.all(regs.map((r) => r.unregister()));
+    const keys = (await caches?.keys()) || [];
+    await Promise.all(keys.map((k) => caches.delete(k)));
+  } catch (e) { console.warn(e); }
+  location.reload();
+}
 navigator.storage?.persist?.().catch(() => {});
 const initial = location.hash.slice(1);
 setTab(['log', 'history', 'beans', 'settings'].includes(initial) ? initial : 'log');

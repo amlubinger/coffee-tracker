@@ -1,5 +1,5 @@
 // Crema service worker: offline app shell + notification clicks.
-const CACHE = 'crema-v2';
+const CACHE = 'crema-v3';
 const SHELL = [
   './',
   './index.html',
@@ -24,12 +24,13 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-// Network first (so updates land quickly), fall back to cache when offline.
+// Network first, bypassing the browser's HTTP cache (GitHub Pages caches files for
+// 10 minutes), so a new version shows up on the next launch. Falls back to cache offline.
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(req)
+    fetch(req, { cache: 'no-cache' })
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();

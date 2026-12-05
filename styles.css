@@ -46,11 +46,18 @@ a { color: var(--accent); }
 .topbar {
   position: sticky; top: 0; z-index: 5;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: calc(env(safe-area-inset-top) + 10px) 16px 10px;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  padding: 10px 16px;
+  margin-top: env(safe-area-inset-top);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
+/* Solid dark strip behind the iPhone status bar / Dynamic Island so the white
+   status-bar text is always readable and nothing scrolls underneath it. */
+.status-strip {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 7;
+  height: env(safe-area-inset-top); background: #1b1411;
+}
+.topbar { top: env(safe-area-inset-top); }
 .topbar h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
 
 main { padding: 14px 16px 24px; max-width: 640px; margin: 0 auto; }
@@ -60,8 +67,7 @@ main { padding: 14px 16px 24px; max-width: 640px; margin: 0 auto; }
   display: grid; grid-template-columns: repeat(4, 1fr);
   height: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  background: var(--surface);
   border-top: 1px solid var(--line);
 }
 .tabbar button {
@@ -192,17 +198,25 @@ details.more > summary::-webkit-details-marker { display: none; }
 /* Sheet */
 .sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 20; }
 .sheet {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 21; max-height: 92dvh; overflow: auto;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 21; max-height: calc(100dvh - env(safe-area-inset-top) - 24px); overflow: auto; overscroll-behavior: contain;
   background: var(--bg); border-radius: 18px 18px 0 0; border-top: 1px solid var(--line);
-  padding: 8px 16px calc(env(safe-area-inset-bottom) + 16px); max-width: 640px; margin: 0 auto;
+  padding: 0 16px calc(env(safe-area-inset-bottom) + 16px); max-width: 640px; margin: 0 auto;
   animation: up .22s ease-out;
 }
-.sheet .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 4px auto 10px; }
+.sheet-head {
+  position: sticky; top: 0; z-index: 3; background: var(--bg);
+  display: flex; justify-content: center; align-items: center; height: 44px; margin: 0 -16px 4px; touch-action: none;
+}
+.sheet .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); }
+.sheet-close {
+  position: absolute; right: 10px; top: 6px; width: 32px; height: 32px; border-radius: 50%;
+  border: 0; background: var(--surface-2); color: var(--muted); font-size: 16px; font-weight: 700;
+}
 .sheet h3 { margin: 0 0 12px; font-size: 19px; }
-@keyframes up { from { transform: translateY(40px); opacity: .4; } to { transform: none; opacity: 1; } }
+@keyframes up { from { transform: translateY(60px); } to { transform: none; } }
 
 .toast {
-  position: fixed; left: 50%; transform: translateX(-50%); z-index: 30;
+  position: fixed; pointer-events: auto; left: 50%; transform: translateX(-50%); z-index: 30;
   top: calc(env(safe-area-inset-top) + 58px);
   background: var(--text); color: var(--bg); border-radius: 12px; padding: 10px 14px; font-size: 15px;
   display: flex; gap: 14px; align-items: center; box-shadow: 0 6px 24px rgba(0,0,0,.3); max-width: 92vw;
