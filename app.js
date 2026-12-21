@@ -35,6 +35,7 @@ const DRINKS = [
   { id: 'mocha', label: 'Mocha', milk: 200 },
   { id: 'espresso', label: 'Espresso', milk: 0 },
   { id: 'americano', label: 'Americano', milk: 0 },
+  { id: 'hotchoc', label: 'Hot chocolate', milk: 240, noCoffee: true },
   { id: 'other', label: 'Other', milk: 0 },
 ];
 const MILKS = ['Whole', '2%', 'Skim', 'Oat', 'Almond', 'Soy', 'None'];
@@ -42,6 +43,14 @@ const STYLES = [{ id: 'ristretto', label: 'Ristretto' }, { id: 'espresso', label
 const EXTRACTION = [{ id: 'under', label: 'Under · sour' }, { id: 'right', label: 'Just right' }, { id: 'over', label: 'Over · bitter' }];
 const UNITS = ['pump', 'tsp', 'tbsp', 'g', 'ml', 'oz'];
 const DEFAULT_ADDINS = ['Vanilla', 'Caramel', 'Hazelnut', 'Chocolate', 'Mocha sauce', 'Honey', 'Maple', 'Sugar', 'Cinnamon'];
+const isNoCoffee = (id) => !!DRINKS.find((d) => d.id === id)?.noCoffee;
+const TASTE = [{ id: 'less', label: 'Not enough' }, { id: 'right', label: 'Just right' }, { id: 'more', label: 'Too much' }];
+// Rough starting points (adjust to taste) used until you have your own go-to amounts.
+const STARTERS = {
+  hotchoc: { milkMl: 240, addins: [{ name: 'Chocolate', amount: 28, unit: 'g' }],
+    tip: 'Starting point: ~25–30 g chocolate per 240 ml (8 oz) milk. Dark/bittersweet or ground drinking chocolate may need more (up to ~50 g per 200 ml for a rich cup).' },
+};
+const SYRUP_TIP = 'Starting point for syrups: ~2 pumps (≈15 ml / 1 tbsp) in an 8 oz drink, ~3 in 12 oz. Pump sizes vary (≈5–10 ml), so log in ml or tsp if you measure.';
 const drinkLabel = (id, custom) => (id === 'other' && custom ? custom : DRINKS.find((d) => d.id === id)?.label || id);
 /* Bag weights are always stored in grams; `unit` only controls how they're entered/shown. */
 const OZ = 28.3495;
@@ -58,8 +67,8 @@ const defaults = () => ({
   bags: [],    // a specific purchase of a bean
   shots: [],   // each drink you make
   queue: [],   // bean ids you want next, in order
-  settings: { bagUnit: 'oz', bufferDays: 2, defaultLeadDays: 4, fallbackGramsPerDay: 37, notify: false, lastNotified: null },
-  prefs: { addins: DEFAULT_ADDINS.slice(), lastByDrink: {}, last: null },
+  settings: { bagUnit: 'oz', bufferDays: 2, defaultLeadDays: 4, drinksPerDay: 1, grindStep: 1, notify: false, lastNotified: null },
+  prefs: { addins: DEFAULT_ADDINS.slice(), lastByDrink: {}, goTo: {}, last: null },
 });
 function load() {
   try {
@@ -91,13 +100,18 @@ const onHandBags = () => db.bags.filter((b) => b.status === 'open' || b.status =
   .sort((a, b) => (a.status === b.status ? (a.openedAt || a.purchasedAt || 0) - (b.openedAt || b.purchasedAt || 0) : a.status === 'open' ? -1 : 1));
 const orderedBags = () => db.bags.filter((b) => b.status === 'ordered').sort((a, b) => (a.expectedAt || 0) - (b.expectedAt || 0));
 
+/** Actual grams/day over the last 14 days (shown in History; not used for the forecast). */
 function gramsPerDay() {
   const now = Date.now();
   const recent = db.shots.filter((s) => s.at > now - 14 * DAY && s.dose);
-  if (recent.length < 3) return { rate: db.settings.fallbackGramsPerDay, estimated: true };
+  if (recent.length < 3) return { rate: null };
   const oldest = Math.min(...db.shots.map((s) => s.at));
   const span = Math.min(14, Math.max(1, (now - oldest) / DAY));
-  return { rate: recent.reduce((t, s) => t + s.dose, 0) / span, estimated: false };
+  return { rate: recent.reduce((t, s) => t + s.dose, 0) / span };
+}
+/** Dose used for forecasting a bean: your most recent "just right" dose, else your last dose. */
+function doseFor(beanId) {
+  return bean(beanId)?.recipe?.dose || shotsForBean(beanId).find((s) => s.dose)?.dose || db.prefs.last?.dose || 18;
 }
 
 function nextBean() {
@@ -111,8 +125,11 @@ function nextBean() {
 function forecast() {
   const bags = onHandBags();
   const stock = bags.reduce((t, b) => t + bagRemaining(b), 0);
-  const { rate, estimated } = gramsPerDay();
-  const daysLeft = rate > 0 ? stock / rate : Infinity;
+  // Assume a fixed number of coffees a day (default 1), each using that bean's just-right dose.
+  const perDay = db.settings.drinksPerDay || 1;
+  const drinksLeft = Math.floor(bags.reduce((t, b) => t + bagRemaining(b) / doseFor(b.beanId), 0) + 1e-9);
+  const dose = bags[0] ? doseFor(bags[0].beanId) : null;
+  const daysLeft = drinksLeft / perDay;
   const runOut = Date.now() + daysLeft * DAY;
   const nb = nextBean();
   const lead = nb?.bean?.leadDays ?? db.settings.defaultLeadDays;
@@ -124,7 +141,7 @@ function forecast() {
   else if (ordered.length && !bags.length) status = 'ordered';
   else if (orderBy <= Date.now()) status = 'due';
   else if (orderBy - Date.now() < 3 * DAY) status = 'soon';
-  return { stock, rate, estimated, daysLeft, runOut, lead, orderBy, next: nb, ordered, status, bags };
+  return { stock, perDay, drinksLeft, dose, daysLeft, runOut, lead, orderBy, next: nb, ordered, status, bags };
 }
 
 /** Best guess of settings to use for a bag: this bag's last shot → bean's dialed recipe → bean's last shot. */
@@ -288,7 +305,7 @@ function forecastCard(compact) {
     body = `Expected ${o.expectedAt ? relDay(o.expectedAt) : 'soon'} · ${daysTxt} of beans left (${Math.round(f.stock)} g).`;
   } else {
     big = f.status === 'due' ? `Order now` : f.status === 'soon' ? `Order by ${relDay(f.orderBy)}` : `${daysTxt} of beans left`;
-    body = `${Math.round(f.stock)} g on hand at ~${round(f.rate, 0)} g/day${f.estimated ? ' (estimate)' : ''} → runs out ${relDay(f.runOut)}.`
+    body = `${Math.round(f.stock)} g on hand ≈ ${f.drinksLeft} drink${f.drinksLeft === 1 ? '' : 's'} at ${f.dose} g, ${f.perDay}/day → runs out ${relDay(f.runOut)}.`
       + `<br>Next: <b>${esc(nextName)}</b> takes ~${f.lead} days to arrive`
       + (f.status === 'ok' ? `, so order by <b>${fmtDate(f.orderBy, { weekday: 'short', month: 'short', day: 'numeric' })}</b>.` : '.');
   }
@@ -301,19 +318,24 @@ function forecastCard(compact) {
 }
 
 /* ---------- LOG ---------- */
+/** Milk + add-ins to prefill for a drink: your go-to (last "just right") → your last one → a starting point. */
+function drinkDefaults(drink) {
+  return db.prefs.goTo?.[drink] || db.prefs.lastByDrink[drink] || STARTERS[drink] || {};
+}
+const addinsLine = (a) => (a || []).map((x) => `${x.amount ?? ''} ${x.unit || ''} ${x.name}`.replace(/\s+/g, ' ').trim()).join(', ');
 function freshForm() {
   const last = db.prefs.last;
   const drink = last?.drink || 'cappuccino';
   const bags = onHandBags();
   let bagId = last?.bagId && bags.find((b) => b.id === last.bagId) ? last.bagId : bags[0]?.id || '';
   const rec = suggestedRecipe(bagId) || last || { dose: 18, yield: 36, time: 28, grind: '' };
-  const byDrink = db.prefs.lastByDrink[drink] || {};
+  const byDrink = drinkDefaults(drink);
   const f = {
     at: Date.now(), drink, drinkCustom: '', bagId,
     dose: rec.dose ?? 18, yield: rec.yield ?? 36, time: rec.time ?? '', grind: rec.grind ?? '',
     style: null, extraction: 'right',
     milk: byDrink.milk ?? last?.milk ?? 'Whole', milkMl: byDrink.milkMl ?? DRINKS.find((d) => d.id === drink)?.milk ?? 0,
-    addins: (byDrink.addins || []).map((a) => ({ ...a })), rating: 0, notes: '',
+    addins: (byDrink.addins || []).map((a) => ({ ...a })), taste: 'right', rating: 0, notes: '',
   };
   f.style = styleFromRatio(f.dose && f.yield ? f.yield / f.dose : null);
   return f;
@@ -332,6 +354,10 @@ function renderLog(v) {
   const selBag = bag(f.bagId);
   const endPrev = selBag ? lastBagEnd(selBag.beanId, selBag.id) : null;
   const showMilk = !['espresso', 'americano'].includes(f.drink) || f.milkMl > 0;
+  const noCoffee = isNoCoffee(f.drink);
+  const goTo = db.prefs.goTo?.[f.drink];
+  const lastD = db.prefs.lastByDrink[f.drink];
+  const showTaste = noCoffee || f.addins.length > 0;
 
   v.innerHTML = `
     ${editing ? `<div class="edit-banner"><span>Editing drink from ${fmtDate(editing.at)} ${fmtTime(editing.at)}</span><button class="btn sm" data-act="cancel-edit">Cancel</button></div>` : forecastCard(true)}
@@ -344,7 +370,7 @@ function renderLog(v) {
         ${f.drink === 'other' ? `<input type="text" name="drinkCustom" placeholder="What did you make?" value="${esc(f.drinkCustom)}" style="margin-top:10px">` : ''}
       </div>
 
-      <div class="card">
+      ${noCoffee ? '' : `<div class="card">
         <h2>Beans</h2>
         ${bagOpts.length ? `<select name="bagId">
             ${bagOpts.map((b) => `<option value="${b.id}" ${b.id === f.bagId ? 'selected' : ''}>${esc(beanName(bean(b.beanId)))} — ${b.status === 'sealed' ? 'sealed' : b.status === 'finished' ? 'finished' : `${Math.round(bagRemaining(b))} g left`}</option>`).join('')}
@@ -353,14 +379,14 @@ function renderLog(v) {
         <div class="row" style="margin-top:8px"><button type="button" class="btn ghost sm" data-act="add-bean">+ Add beans</button></div>
         ${sug && !editing ? `<div class="hint">${esc(sug.source)}: <b>${esc(recipeLine(sug))}</b>${endPrev ? `<br>End of your last bag (${fmtDate(endPrev.finishedAt)}): <b>${esc(recipeLine(endPrev))}</b>` : ''}</div>`
           : endPrev && !editing ? `<div class="hint">End of your last bag: <b>${esc(recipeLine(endPrev))}</b></div>` : ''}
-      </div>
+      </div>`}
 
-      <div class="card">
+      ${noCoffee ? '' : `<div class="card">
         <h2>Shot</h2>
         <div class="grid2">
           ${stepper('dose', 'Dose in', f.dose, 0.1, 'g')}
           ${stepper('yield', 'Yield out', f.yield, 0.5, 'g')}
-          ${stepper('grind', 'Grind size', f.grind, 0.5, '')}
+          ${stepper('grind', 'Grind size', f.grind, db.settings.grindStep || 1, '')}
           ${stepper('time', 'Time', f.time, 1, 'sec')}
         </div>
         <div class="row spread" style="margin:12px 2px 8px"><span class="label" style="margin:0">Ratio</span><span class="ratio" id="ratio">${ratio ? '1 : ' + round(ratio, 2) : '—'}</span></div>
@@ -371,7 +397,7 @@ function renderLog(v) {
         <div class="seg extraction" data-group="extraction">
           ${EXTRACTION.map((s) => `<button type="button" class="${f.extraction === s.id ? 'on' : ''}" data-v="${s.id}">${s.label}</button>`).join('')}
         </div>
-      </div>
+      </div>`}
 
       <div class="card">
         <h2>Milk</h2>
@@ -382,7 +408,9 @@ function renderLog(v) {
       </div>
 
       <div class="card">
-        <h2>Syrups, sauces & extras</h2>
+        <h2>${noCoffee ? 'Chocolate & extras' : 'Syrups, sauces & extras'}</h2>
+        ${!editing && goTo ? `<div class="hint" style="margin:0 0 10px">Your go-to ${esc(drinkLabel(f.drink).toLowerCase())}: <b>${esc([addinsLine(goTo.addins), goTo.milkMl ? `${goTo.milkMl} ml ${goTo.milk || 'milk'}` : ''].filter(Boolean).join(' · ') || 'no extras')}</b>${lastD && lastD.taste && lastD.taste !== 'right' ? `<br>Last time ${esc(addinsLine(lastD.addins))} was <b>${lastD.taste === 'more' ? 'too much' : 'not enough'}</b>` : ''}</div>`
+          : !editing && STARTERS[f.drink] ? `<div class="hint" style="margin:0 0 10px">${esc(STARTERS[f.drink].tip)}</div>` : ''}
         <div class="chips" id="addin-chips">
           ${db.prefs.addins.map((a) => `<button type="button" class="chip small" data-addin="${esc(a)}">+ ${esc(a)}</button>`).join('')}
           <button type="button" class="chip small" data-addin="__custom">+ Other…</button>
@@ -395,6 +423,12 @@ function renderLog(v) {
             <button type="button" class="icon-btn" data-rm="${i}" aria-label="Remove">✕</button>
           </div>`).join('')}
         </div>
+        ${!noCoffee && !goTo && f.addins.length && !editing ? `<div class="hint">${esc(SYRUP_TIP)}</div>` : ''}
+        ${showTaste ? `<div class="label" style="margin-top:14px">${noCoffee ? 'How was it?' : 'Sweetness / flavor'}</div>
+        <div class="seg extraction" data-group="taste">
+          ${TASTE.map((s) => `<button type="button" class="${f.taste === s.id ? 'on' : ''}" data-v="${s.id}">${s.label}</button>`).join('')}
+        </div>
+        <div class="small muted" style="margin-top:6px">“Just right” saves these amounts as your go-to for this drink.</div>` : ''}
       </div>
 
       <div class="card">
@@ -435,11 +469,16 @@ function renderLog(v) {
       f[key] = val;
       if (key === 'style') f.styleManual = true;
       if (key === 'drink') {
-        const byDrink = db.prefs.lastByDrink[val];
-        f.milkMl = byDrink?.milkMl ?? DRINKS.find((d) => d.id === val).milk;
-        if (byDrink?.milk) f.milk = byDrink.milk;
-        if (byDrink?.addins && !f.addins.length) f.addins = byDrink.addins.map((a) => ({ ...a }));
+        const byDrink = drinkDefaults(val);
+        f.milkMl = byDrink.milkMl ?? DRINKS.find((d) => d.id === val).milk;
+        if (byDrink.milk) f.milk = byDrink.milk;
+        if (!editing) f.addins = (byDrink.addins || []).map((a) => ({ ...a }));
+        f.taste = 'right';
         renderLog(v);
+        return;
+      }
+      if (key === 'taste') {
+        $$('button', g).forEach((x) => x.classList.toggle('on', x.dataset.v === val));
         return;
       }
       $$('button', g).forEach((x) => x.classList.toggle('on', key === 'rating' ? +x.dataset.v <= f.rating : x.dataset.v === String(val)));
@@ -470,7 +509,7 @@ function renderLog(v) {
     }
     const existing = f.addins.find((a) => a.name === name);
     if (existing) existing.amount = (num(existing.amount) || 0) + 1;
-    else f.addins.push({ name, amount: 1, unit: /chocolate|sauce|honey|maple/i.test(name) ? 'tsp' : /sugar|cinnamon/i.test(name) ? 'tsp' : 'pump' });
+    else f.addins.push({ name, amount: /^chocolate$|cocoa/i.test(name) ? 20 : 1, unit: /^chocolate$|cocoa/i.test(name) ? 'g' : /sauce|honey|maple|sugar|cinnamon/i.test(name) ? 'tsp' : 'pump' });
     renderLog(v);
   };
   $('#addins', fm).oninput = (e) => {
@@ -488,14 +527,16 @@ function renderLog(v) {
 
 function submitShot() {
   const f = form;
-  const b = bag(f.bagId);
+  const noCoffee = isNoCoffee(f.drink);
+  const b = noCoffee ? null : bag(f.bagId);
   const shot = {
     id: editingShotId || uid(),
     at: f.at || Date.now(),
     drink: f.drink, drinkCustom: f.drink === 'other' ? f.drinkCustom.trim() : '',
-    bagId: f.bagId || null, beanId: b?.beanId || null,
-    dose: num(f.dose), yield: num(f.yield), time: num(f.time), grind: String(f.grind ?? '').trim(),
-    style: f.style, extraction: f.extraction,
+    bagId: b?.id || null, beanId: b?.beanId || null,
+    dose: noCoffee ? null : num(f.dose), yield: noCoffee ? null : num(f.yield), time: noCoffee ? null : num(f.time),
+    grind: noCoffee ? '' : String(f.grind ?? '').trim(),
+    style: noCoffee ? null : f.style, extraction: noCoffee ? null : f.extraction, taste: f.taste || null,
     milk: f.milkMl > 0 ? f.milk : null, milkMl: num(f.milkMl) || 0,
     addins: f.addins.filter((a) => a.name).map((a) => ({ name: a.name.trim(), amount: num(a.amount), unit: a.unit })),
     rating: f.rating || 0, notes: f.notes.trim(),
@@ -517,8 +558,13 @@ function submitShot() {
     }
   }
   if (!wasEditing) {
-    db.prefs.last = { drink: shot.drink, bagId: shot.bagId, milk: shot.milk || db.prefs.last?.milk, ...pick(shot) };
-    db.prefs.lastByDrink[shot.drink] = { milk: shot.milk, milkMl: shot.milkMl, addins: shot.addins };
+    db.prefs.last = noCoffee ? { ...db.prefs.last, drink: shot.drink } : { drink: shot.drink, bagId: shot.bagId, milk: shot.milk || db.prefs.last?.milk, ...pick(shot) };
+    db.prefs.lastByDrink[shot.drink] = { milk: shot.milk, milkMl: shot.milkMl, addins: shot.addins, taste: shot.taste };
+  }
+  // Remember amounts that tasted right as this drink's go-to.
+  if (shot.taste === 'right' && (shot.addins.length || noCoffee)) {
+    db.prefs.goTo = db.prefs.goTo || {};
+    db.prefs.goTo[shot.drink] = { milk: shot.milk, milkMl: shot.milkMl, addins: shot.addins, at: shot.at };
   }
   save();
 
@@ -544,13 +590,14 @@ function renderHistory(v) {
   }
   const now = Date.now();
   const week = shots.filter((s) => s.at > now - 7 * DAY);
-  const { rate, estimated } = gramsPerDay();
-  const right = week.filter((s) => s.extraction === 'right').length;
+  const { rate } = gramsPerDay();
+  const coffee = week.filter((s) => s.extraction);
+  const right = coffee.filter((s) => s.extraction === 'right').length;
   const life = bagLifeStats();
   let html = `<div class="stats">
       <div class="stat"><div class="v">${week.length}</div><div class="l">drinks this week</div></div>
-      <div class="stat"><div class="v">${round(rate, 0)}g</div><div class="l">beans / day${estimated ? ' (est.)' : ''}</div></div>
-      <div class="stat"><div class="v">${week.length ? Math.round((right / week.length) * 100) : 0}%</div><div class="l">just right (7d)</div></div>
+      <div class="stat"><div class="v">${rate == null ? '—' : round(rate, 0) + 'g'}</div><div class="l">beans / day (14d)</div></div>
+      <div class="stat"><div class="v">${coffee.length ? Math.round((right / coffee.length) * 100) : 0}%</div><div class="l">just right (7d)</div></div>
     </div>
     ${life ? `<p class="small muted" style="margin:10px 4px 0">A bag lasts you about <b>${round(life.avgDays, 0)} days</b> (avg of ${life.count} bag${life.count > 1 ? 's' : ''}, ~${Math.round(life.avgGrams)} g).</p>` : ''}`;
   let day = null;
@@ -564,12 +611,12 @@ function renderHistory(v) {
       open = true;
     }
     const bn = bean(s.beanId);
-    const extras = [s.milkMl ? `${s.milkMl}ml ${s.milk || 'milk'}` : '', ...(s.addins || []).map((a) => `${a.amount ?? ''} ${a.unit || ''} ${a.name}`.trim())].filter(Boolean).join(', ');
+    const extras = [s.milkMl ? `${s.milkMl}ml ${s.milk || 'milk'}` : '', addinsLine(s.addins), s.taste && s.taste !== 'right' && s.addins?.length ? (s.taste === 'more' ? '(too much)' : '(not enough)') : ''].filter(Boolean).join(', ');
     html += `<button class="item" data-shot="${s.id}">
       <div class="grow">
         <div class="row spread"><span class="t">${esc(drinkLabel(s.drink, s.drinkCustom))}</span><span class="small muted">${fmtTime(s.at)}</span></div>
-        <div class="s">${esc(bn ? beanName(bn) : 'Untracked beans')}</div>
-        <div class="s">${esc(recipeLine(s))} · ${esc(s.style || '')} <span class="badge ${s.extraction}">${s.extraction === 'right' ? 'just right' : s.extraction || ''}</span>${s.rating ? ' ' + '★'.repeat(s.rating) : ''}</div>
+        ${s.dose ? `<div class="s">${esc(bn ? beanName(bn) : 'Untracked beans')}</div>
+        <div class="s">${esc(recipeLine(s))} · ${esc(s.style || '')} <span class="badge ${s.extraction}">${s.extraction === 'right' ? 'just right' : s.extraction || ''}</span>${s.rating ? ' ' + '★'.repeat(s.rating) : ''}</div>` : s.rating ? `<div class="s">${'★'.repeat(s.rating)}</div>` : ''}
         ${extras ? `<div class="s">${esc(extras)}</div>` : ''}
         ${s.notes ? `<div class="s"><i>${esc(s.notes)}</i></div>` : ''}
       </div></button>`;
@@ -583,7 +630,7 @@ function editShot(id) {
   const s = db.shots.find((x) => x.id === id);
   if (!s) return;
   editingShotId = id;
-  form = { ...s, drinkCustom: s.drinkCustom || '', bagId: s.bagId || '', milk: s.milk || 'Whole', addins: (s.addins || []).map((a) => ({ ...a })), notes: s.notes || '', styleManual: true, dose: s.dose ?? '', yield: s.yield ?? '', time: s.time ?? '', grind: s.grind ?? '' };
+  form = { ...s, taste: s.taste || 'right', extraction: s.extraction || 'right', drinkCustom: s.drinkCustom || '', bagId: s.bagId || '', milk: s.milk || 'Whole', addins: (s.addins || []).map((a) => ({ ...a })), notes: s.notes || '', styleManual: true, dose: s.dose ?? '', yield: s.yield ?? '', time: s.time ?? '', grind: s.grind ?? '' };
   setTab('log');
 }
 
@@ -684,7 +731,7 @@ function confirmFinishBag(id, auto) {
       <div class="grid2">
         ${stepper('dose', 'Dose', last?.dose ?? bn?.recipe?.dose ?? '', 0.1, 'g')}
         ${stepper('yield', 'Yield', last?.yield ?? bn?.recipe?.yield ?? '', 0.5, 'g')}
-        ${stepper('grind', 'Grind', last?.grind ?? bn?.recipe?.grind ?? '', 0.5, '')}
+        ${stepper('grind', 'Grind', last?.grind ?? bn?.recipe?.grind ?? '', db.settings.grindStep || 1, '')}
         ${stepper('time', 'Time', last?.time ?? bn?.recipe?.time ?? '', 1, 's')}
       </div>
       <label class="field"><span>Notes for next time</span><textarea name="notes" placeholder="e.g. went 1 finer as beans aged">${esc(b.endNotes || '')}</textarea></label>
@@ -863,7 +910,7 @@ function beanForm(id) {
       <details class="more"><summary>Already know your recipe?</summary>
         <div class="grid2" style="margin-top:8px">
           ${stepper('dose', 'Dose', '', 0.1, 'g')}${stepper('yield', 'Yield', '', 0.5, 'g')}
-          ${stepper('grind', 'Grind', '', 0.5, '')}${stepper('time', 'Time', '', 1, 's')}
+          ${stepper('grind', 'Grind', '', db.settings.grindStep || 1, '')}${stepper('time', 'Time', '', 1, 's')}
         </div></details>`}
       <button class="btn primary block" type="submit">${id ? 'Save' : 'Add beans'}</button>
     </form>`, (s) => {
@@ -1007,7 +1054,7 @@ function recipeForm(beanId) {
     <form id="rf" class="stack">
       <div class="grid2">
         ${stepper('dose', 'Dose', r.dose ?? 18, 0.1, 'g')}${stepper('yield', 'Yield', r.yield ?? 36, 0.5, 'g')}
-        ${stepper('grind', 'Grind', r.grind ?? '', 0.5, '')}${stepper('time', 'Time', r.time ?? '', 1, 's')}
+        ${stepper('grind', 'Grind', r.grind ?? '', db.settings.grindStep || 1, '')}${stepper('time', 'Time', r.time ?? '', 1, 's')}
       </div>
       <button class="btn primary block" type="submit">Save recipe</button>
     </form>`, (s) => {
@@ -1039,10 +1086,13 @@ function renderSettings(v) {
         <div class="grid3">
           <label class="field"><span>Safety buffer (days)</span><input type="number" inputmode="numeric" name="bufferDays" value="${s.bufferDays}"></label>
           <label class="field"><span>Default delivery (days)</span><input type="number" inputmode="numeric" name="defaultLeadDays" value="${s.defaultLeadDays}"></label>
-          <label class="field"><span>Est. grams / day</span><input type="number" inputmode="decimal" name="fallbackGramsPerDay" value="${s.fallbackGramsPerDay}"></label>
+          <label class="field"><span>Coffees / day</span><input type="number" inputmode="decimal" name="drinksPerDay" value="${s.drinksPerDay}"></label>
         </div>
-        <div class="small muted">Grams/day is only used until you've logged a few drinks — after that Crema uses your last 14 days.</div>
+        <div class="small muted">Run-out date assumes ${s.drinksPerDay} coffee${s.drinksPerDay === 1 ? '' : 's'} a day, each using that bean's most recent “just right” dose.</div>
       </div>
+    </div>
+    <div class="card"><h2>Grinder</h2>
+      <label class="field"><span>Grind size +/− step</span><select name="grindStep">${[1, 0.5, 0.25, 0.1].map((n) => `<option value="${n}" ${+s.grindStep === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     </div>
     <div class="card"><h2>Add-in shortcuts</h2>
       <div class="chips">${db.prefs.addins.map((a, i) => `<span class="chip small">${esc(a)} <button class="icon-btn" style="font-size:13px;padding:0 0 0 4px" data-rm-addin="${i}" aria-label="Remove ${esc(a)}">✕</button></span>`).join('')}</div>
@@ -1059,12 +1109,20 @@ function renderSettings(v) {
       <button class="btn sm danger" style="margin-top:14px" data-s="reset">Erase all data</button>
     </div>
     <div class="card"><h2>App</h2>
-      <div class="row spread"><div class="small muted">Version ${APP_VERSION}. Updates install automatically when you open the app.</div>
+      <div class="row spread"><div class="small muted">Version ${APP_VERSION}. Updates install automatically when you open the app.<br><span id="diag"></span></div>
       <button class="btn sm" data-s="update">Check for update</button></div></div>
     <p class="small muted" style="text-align:center">Crema · data stays on your phone</p>`;
 
-  $$('input[name]', v).forEach((inp) => (inp.onchange = () => { const n = num(inp.value); if (n != null) { s[inp.name] = n; save(); checkReorder(); } }));
+  $$('input[name], select[name]', v).forEach((inp) => (inp.onchange = () => { const n = num(inp.value); if (n != null) { s[inp.name] = n; save(); checkReorder(); } }));
   $$('[data-rm-addin]', v).forEach((b) => (b.onclick = () => { db.prefs.addins.splice(+b.dataset.rmAddin, 1); save(); render(); }));
+  const d = $('#diag', v);
+  if (d) {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;top:0;height:env(safe-area-inset-top);visibility:hidden';
+    document.body.appendChild(probe);
+    d.textContent = `${standalone ? 'Home-screen app' : 'Browser'} · top inset ${Math.round(probe.getBoundingClientRect().height)}px · ${screen.width}×${screen.height}`;
+    probe.remove();
+  }
   $('#import-file', v).onchange = (e) => importBackup(e.target.files[0]);
   $$('[data-s]', v).forEach((b) => (b.onclick = async () => {
     const a = b.dataset.s;
@@ -1208,7 +1266,7 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- boot ---------- */
 /* Updates: check for a new version on every launch / return to the app, and reload into it. */
-const APP_VERSION = '3';
+const APP_VERSION = '4';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {

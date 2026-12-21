@@ -34,6 +34,9 @@
 [hidden] { display: none !important; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
+/* No double-tap-to-zoom when tapping +/− quickly. */
+html, body, button, a, input, select, textarea, label { touch-action: manipulation; }
+button { -webkit-user-select: none; user-select: none; }
 body {
   font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   min-height: 100dvh;
@@ -46,7 +49,7 @@ a { color: var(--accent); }
 .topbar {
   position: sticky; top: 0; z-index: 5;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 10px 16px;
+  padding: 22px 16px 10px;
   margin-top: env(safe-area-inset-top);
   background: var(--bg);
   border-bottom: 1px solid var(--line);
