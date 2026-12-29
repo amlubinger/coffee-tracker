@@ -789,7 +789,8 @@ function renderBean(v, id) {
     <div class="card">
       <div style="font-size:22px;font-weight:700">${esc(bn.name || 'Unnamed')}</div>
       <div class="muted">${esc(bn.roaster || '')}${bn.origin ? ' · ' + esc(bn.origin) : ''}${bn.process ? ' · ' + esc(bn.process) : ''}${bn.roast ? ' · ' + esc(bn.roast) + ' roast' : ''}</div>
-      ${bn.rating ? `<div style="color:var(--accent);margin-top:4px">${'★'.repeat(bn.rating)}</div>` : ''}
+      <div class="row" style="margin-top:6px"><div class="stars" id="bean-stars" aria-label="Your rating">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="${(bn.rating || 0) >= n ? 'on' : ''}" data-rate="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div>
+        <span class="small muted">${bn.rating ? 'Your rating' : 'Tap to rate'}</span></div>
       ${bn.notes ? `<p class="small">${esc(bn.notes)}</p>` : ''}
       <div class="small muted" style="margin-top:6px">Bag: ${fmtBagW(bn.bagSize || 250, bn.bagUnit)}${bn.price ? ` · $${esc(bn.price)}` : ''} · ${bn.leadDays ?? db.settings.defaultLeadDays}-day delivery</div>
       <div class="row wrap" style="margin-top:12px">
@@ -843,6 +844,12 @@ function renderBean(v, id) {
   }));
   $$('[data-bag]', v).forEach((el) => (el.onclick = () => bagActions(el.dataset.bag)));
   $$('[data-shot]', v).forEach((el) => (el.onclick = () => editShot(el.dataset.shot)));
+  $$('[data-rate]', v).forEach((el) => (el.onclick = () => {
+    const n = +el.dataset.rate;
+    bn.rating = bn.rating === n ? 0 : n; // tap the same star again to clear
+    save();
+    render();
+  }));
 }
 
 /* ---------- forms (sheets) ---------- */
@@ -899,13 +906,15 @@ function beanForm(id) {
       </div>
       <label class="field"><span>Where to order (link)</span><input type="url" name="orderUrl" value="${esc(bn.orderUrl)}" placeholder="https://…"></label>
       <label class="field"><span>Tasting notes</span><textarea name="notes" placeholder="Chocolate, cherry, toffee…">${esc(bn.notes)}</textarea></label>
+      <div><div class="label">Your rating</div>
+        <div class="stars" id="bf-stars">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="${(bn.rating || 0) >= n ? 'on' : ''}" data-v="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div></div>
       ${id ? '' : `<div class="label">Do you have these now?</div>
       <div class="seg" id="bf-have">
         <button type="button" class="on" data-v="open">Open bag</button>
         <button type="button" data-v="sealed">Sealed bag</button>
         <button type="button" data-v="ordered">Ordered</button>
         <button type="button" data-v="want">Want next</button>
-        <button type="button" data-v="none">Just log</button>
+        <button type="button" data-v="none">Tried before</button>
       </div>
       <details class="more"><summary>Already know your recipe?</summary>
         <div class="grid2" style="margin-top:8px">
@@ -918,6 +927,13 @@ function beanForm(id) {
     wireSteppers(fm);
     wireWeights(fm);
     let have = 'open';
+    let rating = bn.rating || 0;
+    $('#bf-stars', s).onclick = (e) => {
+      const b = e.target.closest('[data-v]');
+      if (!b) return;
+      rating = rating === +b.dataset.v ? 0 : +b.dataset.v;
+      $$('#bf-stars button', s).forEach((x) => x.classList.toggle('on', +x.dataset.v <= rating));
+    };
     const seg = $('#bf-have', s);
     if (seg) seg.onclick = (e) => {
       const b = e.target.closest('[data-v]');
@@ -931,10 +947,10 @@ function beanForm(id) {
       const data = {
         roaster: el.roaster.value.trim(), name: el.name.value.trim(), origin: el.origin.value.trim(), process: el.process.value.trim(),
         roast: el.roast.value, bagSize: readWeight(fm, 'bagSize').grams || 250, bagUnit: readWeight(fm, 'bagSize').unit, price: num(el.price.value), leadDays: num(el.leadDays.value) ?? db.settings.defaultLeadDays,
-        orderUrl: el.orderUrl.value.trim(), notes: el.notes.value.trim(),
+        orderUrl: el.orderUrl.value.trim(), notes: el.notes.value.trim(), rating,
       };
       if (id) { Object.assign(bn, data); save(); closeSheet(); render(); return; }
-      const nb = { id: uid(), createdAt: Date.now(), recipe: null, rating: 0, ...data };
+      const nb = { id: uid(), createdAt: Date.now(), recipe: null, ...data };
       if (el.dose?.value) nb.recipe = { dose: num(el.dose.value), yield: num(el.yield.value), grind: el.grind.value.trim(), time: num(el.time.value), updatedAt: Date.now() };
       db.beans.push(nb);
       const now = Date.now();
@@ -1266,7 +1282,7 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- boot ---------- */
 /* Updates: check for a new version on every launch / return to the app, and reload into it. */
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
