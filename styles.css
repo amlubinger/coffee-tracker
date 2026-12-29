@@ -232,3 +232,11 @@ details.more > summary::-webkit-details-marker { display: none; }
 .wt input[type=number] { flex: 1; min-width: 0; }
 .seg.unit { grid-auto-columns: 46px; }
 .seg.unit button { padding: 6px 0; }
+
+.lib-controls { margin: 0 0 10px; }
+.lib-controls input[type=search] { width: 100%; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 10px 12px; font-size: 16px; min-height: 44px; -webkit-appearance: none; }
+.lib-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.lib-row .label { margin: 0; width: 38px; flex: none; }
+.chips.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+.chips.scroll::-webkit-scrollbar { display: none; }
+.rating-sm { color: var(--accent); font-size: 14px; letter-spacing: 1px; white-space: nowrap; }

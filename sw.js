@@ -1,5 +1,5 @@
 // Crema service worker: offline app shell + notification clicks.
-const CACHE = 'crema-v5';
+const CACHE = 'crema-v6';
 const SHELL = [
   './',
   './index.html',

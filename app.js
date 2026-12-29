@@ -635,11 +635,55 @@ function editShot(id) {
 }
 
 /* ---------- BEANS ---------- */
+const BEAN_SORTS = [
+  { id: 'recent', label: 'Recent' }, { id: 'rating', label: 'Rating' }, { id: 'name', label: 'Name' },
+  { id: 'roaster', label: 'Roaster' }, { id: 'most', label: 'Most made' },
+];
+const BEAN_FILTERS = [
+  { id: 'all', label: 'All' }, { id: 'unrated', label: 'Unrated' }, { id: 'untried', label: 'Not tried yet' }, { id: 'tried', label: 'Tried' },
+];
+const lastUsed = (id) => Math.max(bean(id)?.createdAt || 0, ...shotsForBean(id).map((s) => s.at), ...db.bags.filter((b) => b.beanId === id).map((b) => b.purchasedAt || b.orderedAt || 0));
+/** Tried = you've had it: drinks logged, a bag opened/finished, rated, or added as "Tried before". */
+const isTried = (bn) => !!(bn.tried || bn.rating || shotsForBean(bn.id).length || db.bags.some((b) => b.beanId === bn.id && (b.status === 'open' || b.status === 'finished')));
+
+function beanLibrary() {
+  const sort = db.prefs.beanSort || 'recent';
+  const filter = db.prefs.beanFilter || 'all';
+  const q = (beanSearch || '').trim().toLowerCase();
+  const byName = (a, b) => beanName(a).localeCompare(beanName(b), undefined, { sensitivity: 'base' });
+  const cmp = {
+    recent: (a, b) => lastUsed(b.id) - lastUsed(a.id),
+    rating: (a, b) => (b.rating || 0) - (a.rating || 0) || lastUsed(b.id) - lastUsed(a.id),
+    name: (a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }) || byName(a, b),
+    roaster: byName,
+    most: (a, b) => shotsForBean(b.id).length - shotsForBean(a.id).length || lastUsed(b.id) - lastUsed(a.id),
+  }[sort];
+  return db.beans
+    .filter((bn) => filter === 'all' || (filter === 'unrated' ? !bn.rating : filter === 'untried' ? !isTried(bn) : isTried(bn)))
+    .filter((bn) => !q || [bn.roaster, bn.name, bn.origin, bn.process, bn.notes].some((x) => (x || '').toLowerCase().includes(q)))
+    .sort(cmp);
+}
+function libraryHTML() {
+  const list = beanLibrary();
+  if (!db.beans.length) return `<div class="card muted small">No beans yet.</div>`;
+  if (!list.length) return `<div class="card muted small">No beans match.</div>`;
+  return `<div class="list">${list.map((bn) => {
+    const n = shotsForBean(bn.id).length;
+    const bagsN = db.bags.filter((b) => b.beanId === bn.id).length;
+    const tried = isTried(bn);
+    return `<button class="item" data-bean="${bn.id}"><div class="grow">
+      <div class="row spread"><span class="t">${esc(beanName(bn))}</span>${bn.rating ? `<span class="rating-sm">${'★'.repeat(bn.rating)}</span>` : tried ? '' : '<span class="badge">not tried</span>'}</div>
+      <div class="s">${bn.recipe ? esc(recipeLine(bn.recipe)) : 'No recipe yet'}</div>
+      <div class="s">${bagsN} bag${bagsN === 1 ? '' : 's'} · ${n} drink${n === 1 ? '' : 's'}${db.queue.includes(bn.id) ? ' · up next' : ''}</div></div><span class="chev">›</span></button>`;
+  }).join('')}</div>`;
+}
+let beanSearch = '';
+
 function renderBeans(v) {
   const bags = onHandBags();
   const ordered = orderedBags();
-  const lastUsed = (id) => Math.max(0, ...shotsForBean(id).map((s) => s.at), ...db.bags.filter((b) => b.beanId === id).map((b) => b.purchasedAt || 0));
-  const library = [...db.beans].sort((a, b) => lastUsed(b.id) - lastUsed(a.id));
+  const sort = db.prefs.beanSort || 'recent';
+  const filter = db.prefs.beanFilter || 'all';
   $('#topbar-action').innerHTML = `<button class="btn primary sm" data-act="add-bean">+ Add</button>`;
 
   v.innerHTML = `
@@ -655,16 +699,27 @@ function renderBeans(v) {
         <button class="icon-btn" data-q-up="${i}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
         <button class="icon-btn" data-q-rm="${i}" aria-label="Remove">✕</button></div>`;
     }).join('')}</div>` : `<div class="card muted small">Queue beans you want to try next (or rebuy). Without a queue, Crema assumes you'll rebuy what you're drinking.</div>`}
-    <div class="section-title"><span>All beans (${library.length})</span></div>
-    ${library.length ? `<div class="list">${library.map((bn) => {
-      const n = shotsForBean(bn.id).length;
-      const bagsN = db.bags.filter((b) => b.beanId === bn.id).length;
-      return `<button class="item" data-bean="${bn.id}"><div class="grow"><div class="t">${esc(beanName(bn))}</div>
-        <div class="s">${bn.recipe ? esc(recipeLine(bn.recipe)) : 'No recipe yet'}</div>
-        <div class="s">${bagsN} bag${bagsN === 1 ? '' : 's'} · ${n} drink${n === 1 ? '' : 's'}${bn.rating ? ' · ' + '★'.repeat(bn.rating) : ''}</div></div><span class="chev">›</span></button>`;
-    }).join('')}</div>` : `<div class="card muted small">No beans yet.</div>`}
+    <div class="section-title" id="lib-top"><span>All beans (${db.beans.length})</span></div>
+    ${db.beans.length > 1 ? `<div class="lib-controls">
+      <input type="search" id="bean-search" placeholder="Search roaster, name, notes…" value="${esc(beanSearch)}" autocomplete="off">
+      <div class="lib-row"><span class="label">Sort</span><div class="chips scroll" data-lib="beanSort">${BEAN_SORTS.map((o) => `<button type="button" class="chip small ${sort === o.id ? 'on' : ''}" data-v="${o.id}">${o.label}</button>`).join('')}</div></div>
+      <div class="lib-row"><span class="label">Show</span><div class="chips scroll" data-lib="beanFilter">${BEAN_FILTERS.map((o) => `<button type="button" class="chip small ${filter === o.id ? 'on' : ''}" data-v="${o.id}">${o.label}</button>`).join('')}</div></div>
+    </div>` : ''}
+    <div id="bean-lib">${libraryHTML()}</div>
   `;
-  $$('[data-bean]', v).forEach((el) => (el.onclick = () => { sub = { kind: 'bean', id: el.dataset.bean }; render(); window.scrollTo(0, 0); }));
+  const wireLib = () => $$('[data-bean]', v).forEach((el) => (el.onclick = () => { sub = { kind: 'bean', id: el.dataset.bean }; render(); window.scrollTo(0, 0); }));
+  wireLib();
+  const search = $('#bean-search', v);
+  if (search) search.oninput = () => { beanSearch = search.value; $('#bean-lib', v).innerHTML = libraryHTML(); wireLib(); };
+  $$('[data-lib]', v).forEach((g) => (g.onclick = (e) => {
+    const b = e.target.closest('[data-v]');
+    if (!b) return;
+    db.prefs[g.dataset.lib] = b.dataset.v;
+    save();
+    $$('button', g).forEach((x) => x.classList.toggle('on', x === b));
+    $('#bean-lib', v).innerHTML = libraryHTML();
+    wireLib();
+  }));
   $$('[data-q-up]', v).forEach((el) => (el.onclick = () => { const i = +el.dataset.qUp; [db.queue[i - 1], db.queue[i]] = [db.queue[i], db.queue[i - 1]]; save(); render(); }));
   $$('[data-q-rm]', v).forEach((el) => (el.onclick = () => { db.queue.splice(+el.dataset.qRm, 1); save(); render(); }));
   $$('[data-bag]', v).forEach((el) => (el.onclick = () => bagActions(el.dataset.bag)));
@@ -957,6 +1012,7 @@ function beanForm(id) {
       if (have === 'open' || have === 'sealed') db.bags.push({ id: uid(), beanId: nb.id, weight: nb.bagSize, unit: nb.bagUnit, status: have, purchasedAt: now, openedAt: have === 'open' ? now : null });
       if (have === 'ordered') db.bags.push({ id: uid(), beanId: nb.id, weight: nb.bagSize, unit: nb.bagUnit, status: 'ordered', orderedAt: now, expectedAt: now + nb.leadDays * DAY });
       if (have === 'want') db.queue.push(nb.id);
+      if (have === 'none') nb.tried = true;
       save();
       closeSheet();
       form = null;
@@ -1282,7 +1338,7 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- boot ---------- */
 /* Updates: check for a new version on every launch / return to the app, and reload into it. */
-const APP_VERSION = '5';
+const APP_VERSION = '6';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
